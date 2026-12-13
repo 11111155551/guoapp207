@@ -32,6 +32,7 @@ import 'data_card.dart';
 import 'diary_view.dart';
 import 'settings_rows.dart';
 import 'player_bindings_settings.dart';
+import 'proxy_agent_card.dart';
 import 'storage_view.dart';
 import 'webdav_card.dart';
 
@@ -696,6 +697,10 @@ class SettingsSection extends StatelessWidget {
     return [
       if (settings != null && settings.warning.isNotEmpty)
         _Note(settings.warning),
+      ProxyAgentCard(
+        editable: admin && editable,
+        note: tr('代理内核在 App 内运行，只接管小果自己的请求，不改变系统网络；VMess、Hysteria2、REALITY 节点暂不支持。'),
+      ),
       SettingsCard(
         children: [
           ?_editorError(),
