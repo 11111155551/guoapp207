@@ -45,6 +45,28 @@ type proxyAgentSettings struct {
 	Delays           map[string]int `json:"delays,omitempty"`
 	PreviousMode     string         `json:"previousMode,omitempty"`
 	PreviousURL      string         `json:"previousUrl,omitempty"`
+
+	Mode        string       `json:"mode,omitempty"`
+	DirectRules []string     `json:"directRules,omitempty"`
+	ProxyRules  []string     `json:"proxyRules,omitempty"`
+	Scenes      []proxyScene `json:"scenes,omitempty"`
+}
+
+// proxyScene 一套可一键切换的组合：模式 + 节点（小火箭的「场景」）。
+type proxyScene struct {
+	Name   string `json:"name"`
+	Mode   string `json:"mode"`
+	NodeID string `json:"nodeId,omitempty"`
+}
+
+func proxyNormalizeMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "global", "proxy":
+		return "global"
+	case "direct":
+		return "direct"
+	}
+	return "rule"
 }
 
 type proxyAgentNode struct {
@@ -69,6 +91,10 @@ type proxyAgentStatus struct {
 	SelectedID       string           `json:"selectedId"`
 	SelectedName     string           `json:"selectedName"`
 	Summary          string           `json:"summary"`
+	Mode             string           `json:"mode"`
+	DirectRules      []string         `json:"directRules"`
+	ProxyRules       []string         `json:"proxyRules"`
+	Scenes           []proxyScene     `json:"scenes"`
 	Nodes            []proxyAgentNode `json:"nodes"`
 	Error            string           `json:"error,omitempty"`
 	Logs             []string         `json:"logs,omitempty"`
@@ -124,6 +150,7 @@ func (agent *proxyAgent) load() {
 	if settings.Port < 1024 || settings.Port > 65535 {
 		settings.Port = proxyAgentDefaultPort
 	}
+	settings.Mode = proxyNormalizeMode(settings.Mode)
 	agent.settings = settings
 }
 
@@ -185,6 +212,10 @@ func (agent *proxyAgent) dial(target string) (net.Conn, error) {
 	agent.mu.Lock()
 	node, err := agent.selectedNodeLocked()
 	agent.mu.Unlock()
+	if !agent.routeDestination(target) {
+		dialer := &net.Dialer{Timeout: proxyDialTimeout, KeepAlive: 30 * time.Second}
+		return dialer.Dial("tcp", target)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -209,6 +240,10 @@ func (agent *proxyAgent) statusLocked() proxyAgentStatus {
 		UpdatedAt:        agent.settings.UpdatedAt,
 		SelectedID:       agent.settings.SelectedID,
 		Summary:          proxyNodeSummary(agent.settings.Nodes),
+		Mode:             proxyNormalizeMode(agent.settings.Mode),
+		DirectRules:      append([]string(nil), agent.settings.DirectRules...),
+		ProxyRules:       append([]string(nil), agent.settings.ProxyRules...),
+		Scenes:           append([]proxyScene(nil), agent.settings.Scenes...),
 		Error:            agent.lastError,
 		Logs:             append([]string(nil), agent.logs...),
 	}
@@ -352,7 +387,13 @@ func (agent *proxyAgent) settingsMuPrepareLocked() {
 func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, error) {
 	address = strings.TrimSpace(address)
 	if address == "" {
-		return agent.status(), errors.New("请填写订阅地址")
+		return agent.status(), errors.New("请填写订阅地址或节点链接")
+	}
+	// 不是 http(s) 就当作手贴的分享链接（vless:// / trojan:// / ss:// / 整段 base64），
+	// 本地解析成节点，不需要联网拉订阅。
+	if !strings.HasPrefix(strings.ToLower(address), "http://") &&
+		!strings.HasPrefix(strings.ToLower(address), "https://") {
+		return agent.importManual(address)
 	}
 	parsed, err := url.Parse(address)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
@@ -425,6 +466,55 @@ func (agent *proxyAgent) importSubscription(address string) (proxyAgentStatus, e
 	agent.settings.SelectedID = keep
 	agent.lastError = ""
 	agent.note(fmt.Sprintf("订阅导入成功：%d 个节点（%s）", len(agent.settings.Nodes), proxyNodeSummary(agent.settings.Nodes)))
+	agent.saveLocked()
+	if agent.running && keep == "" {
+		agent.stopLocked()
+	}
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
+// importManual 把手贴的分享链接解析成节点列表（覆盖当前列表）。
+func (agent *proxyAgent) importManual(raw string) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	if agent.importing {
+		agent.mu.Unlock()
+		return agent.status(), errors.New("正在导入，请稍后")
+	}
+	agent.importing = true
+	agent.mu.Unlock()
+	defer func() {
+		agent.mu.Lock()
+		agent.importing = false
+		agent.mu.Unlock()
+	}()
+	nodes, err := parseProxySubscription(raw)
+	if err != nil {
+		agent.mu.Lock()
+		agent.lastError = err.Error()
+		agent.mu.Unlock()
+		return agent.status(), err
+	}
+	agent.mu.Lock()
+	if len(nodes) > proxyAgentMaxNodes {
+		nodes = nodes[:proxyAgentMaxNodes]
+	}
+	agent.settings.Nodes = nodes
+	agent.settings.SubscriptionURL = ""
+	agent.settings.SubscriptionName = "手动导入"
+	agent.settings.UpdatedAt = time.Now().Unix()
+	agent.settings.Delays = map[string]int{}
+	keep := ""
+	for _, node := range nodes {
+		if node.supported() {
+			keep = node.ID
+			break
+		}
+	}
+	agent.settings.SelectedID = keep
+	agent.lastError = ""
+	agent.note(fmt.Sprintf("手动导入节点：%d 个（%s）", len(nodes), proxyNodeSummary(nodes)))
 	agent.saveLocked()
 	if agent.running && keep == "" {
 		agent.stopLocked()
@@ -510,6 +600,131 @@ func (agent *proxyAgent) speedTest(ids []string) proxyAgentStatus {
 	status := agent.statusLocked()
 	agent.mu.Unlock()
 	return status
+}
+
+func proxyModeLabel(mode string) string {
+	switch proxyNormalizeMode(mode) {
+	case "global":
+		return "代理"
+	case "direct":
+		return "直连"
+	}
+	return "配置"
+}
+
+func proxyCleanRules(values []string) []string {
+	cleaned := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		value = strings.TrimPrefix(value, ".")
+		if value == "" || len(value) > 128 || seen[value] {
+			continue
+		}
+		seen[value] = true
+		cleaned = append(cleaned, value)
+		if len(cleaned) >= 200 {
+			break
+		}
+	}
+	return cleaned
+}
+
+func (agent *proxyAgent) setMode(mode string) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	agent.settings.Mode = proxyNormalizeMode(mode)
+	agent.saveLocked()
+	agent.note("模式切换为「" + proxyModeLabel(agent.settings.Mode) + "」")
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
+func (agent *proxyAgent) setRules(direct, proxy []string) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	agent.settings.DirectRules = proxyCleanRules(direct)
+	agent.settings.ProxyRules = proxyCleanRules(proxy)
+	agent.saveLocked()
+	agent.note(fmt.Sprintf("规则已更新：直连 %d 条，强制代理 %d 条",
+		len(agent.settings.DirectRules), len(agent.settings.ProxyRules)))
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
+func (agent *proxyAgent) saveScene(name string) (proxyAgentStatus, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return agent.status(), errors.New("给场景起个名字")
+	}
+	if len([]rune(name)) > 24 {
+		return agent.status(), errors.New("场景名太长")
+	}
+	agent.mu.Lock()
+	scene := proxyScene{
+		Name:   name,
+		Mode:   proxyNormalizeMode(agent.settings.Mode),
+		NodeID: agent.settings.SelectedID,
+	}
+	replaced := false
+	for index := range agent.settings.Scenes {
+		if agent.settings.Scenes[index].Name == name {
+			agent.settings.Scenes[index] = scene
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		if len(agent.settings.Scenes) >= 20 {
+			agent.mu.Unlock()
+			return agent.status(), errors.New("场景最多 20 套")
+		}
+		agent.settings.Scenes = append(agent.settings.Scenes, scene)
+	}
+	agent.saveLocked()
+	agent.note("已保存场景「" + name + "」")
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
+func (agent *proxyAgent) applyScene(name string) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	var scene *proxyScene
+	for index := range agent.settings.Scenes {
+		if agent.settings.Scenes[index].Name == name {
+			scene = &agent.settings.Scenes[index]
+			break
+		}
+	}
+	if scene == nil {
+		agent.mu.Unlock()
+		return agent.status(), errors.New("场景不存在")
+	}
+	agent.settings.Mode = proxyNormalizeMode(scene.Mode)
+	if scene.NodeID != "" {
+		agent.settings.SelectedID = scene.NodeID
+	}
+	agent.saveLocked()
+	agent.note("已切到场景「" + name + "」")
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
+}
+
+func (agent *proxyAgent) deleteScene(name string) (proxyAgentStatus, error) {
+	agent.mu.Lock()
+	kept := make([]proxyScene, 0, len(agent.settings.Scenes))
+	for _, scene := range agent.settings.Scenes {
+		if scene.Name != name {
+			kept = append(kept, scene)
+		}
+	}
+	agent.settings.Scenes = kept
+	agent.saveLocked()
+	status := agent.statusLocked()
+	agent.mu.Unlock()
+	return status, nil
 }
 
 func (agent *proxyAgent) clear() proxyAgentStatus {
@@ -832,6 +1047,16 @@ func (engine *nativeEngine) proxyAgentAction(input nativeInput) (any, error) {
 		return agent.speedTest(input.JobIDs), nil
 	case "clear":
 		return agent.clear(), nil
+	case "mode":
+		return agent.setMode(input.Source)
+	case "rules":
+		return agent.setRules(input.ProxyDirect, input.ProxyProxy)
+	case "sceneSave":
+		return agent.saveScene(input.ProxyScene)
+	case "sceneApply":
+		return agent.applyScene(input.ProxyScene)
+	case "sceneDelete":
+		return agent.deleteScene(input.ProxyScene)
 	}
 	return agent.status(), errors.New("未知的代理操作")
 }
