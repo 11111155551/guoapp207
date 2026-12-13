@@ -37,6 +37,21 @@ class ProxyAgentNode {
   );
 }
 
+/// 一套可一键切换的组合（对应小火箭的「场景」）。
+class ProxyScene {
+  const ProxyScene({required this.name, required this.mode, required this.nodeId});
+
+  final String name;
+  final String mode;
+  final String nodeId;
+
+  factory ProxyScene.fromJson(Map<String, dynamic> json) => ProxyScene(
+    name: json['name'] as String? ?? '',
+    mode: json['mode'] as String? ?? 'rule',
+    nodeId: json['nodeId'] as String? ?? '',
+  );
+}
+
 class ProxyAgentState {
   const ProxyAgentState({
     required this.running,
@@ -48,6 +63,10 @@ class ProxyAgentState {
     required this.selectedId,
     required this.selectedName,
     required this.summary,
+    required this.mode,
+    required this.directRules,
+    required this.proxyRules,
+    required this.scenes,
     required this.nodes,
     required this.error,
     required this.logs,
@@ -63,6 +82,10 @@ class ProxyAgentState {
       selectedId = '',
       selectedName = '',
       summary = '',
+      mode = 'rule',
+      directRules = const [],
+      proxyRules = const [],
+      scenes = const [],
       nodes = const [],
       error = '',
       logs = const [];
@@ -76,6 +99,10 @@ class ProxyAgentState {
   final String selectedId;
   final String selectedName;
   final String summary;
+  final String mode;
+  final List<String> directRules;
+  final List<String> proxyRules;
+  final List<ProxyScene> scenes;
   final List<ProxyAgentNode> nodes;
   final String error;
   final List<String> logs;
@@ -94,6 +121,19 @@ class ProxyAgentState {
         selectedId: json['selectedId'] as String? ?? '',
         selectedName: json['selectedName'] as String? ?? '',
         summary: json['summary'] as String? ?? '',
+        mode: json['mode'] as String? ?? 'rule',
+        directRules: [
+          for (final item in (json['directRules'] as List? ?? const []))
+            if (item is String) item,
+        ],
+        proxyRules: [
+          for (final item in (json['proxyRules'] as List? ?? const []))
+            if (item is String) item,
+        ],
+        scenes: [
+          for (final item in (json['scenes'] as List? ?? const []))
+            if (item is Map<String, dynamic>) ProxyScene.fromJson(item),
+        ],
         nodes: [
           for (final item in (json['nodes'] as List? ?? const []))
             if (item is Map<String, dynamic>) ProxyAgentNode.fromJson(item),
