@@ -151,6 +151,28 @@ class ModuleIndexEntry {
   final bool bundled;
 }
 
+class ModuleCode {
+  const ModuleCode({
+    required this.id,
+    required this.name,
+    required this.version,
+    required this.manifest,
+    required this.code,
+  });
+  factory ModuleCode.fromJson(Map<String, dynamic> json) => ModuleCode(
+    id: json['id'] as String? ?? '',
+    name: json['name'] as String? ?? '',
+    version: json['version'] as String? ?? '',
+    manifest: json['manifest'] as String? ?? '',
+    code: json['code'] as String? ?? '',
+  );
+  final String id;
+  final String name;
+  final String version;
+  final String manifest;
+  final String code;
+}
+
 class ModuleStore {
   const ModuleStore(this.entries, {this.warning = ''});
   final List<ModuleIndexEntry> entries;
