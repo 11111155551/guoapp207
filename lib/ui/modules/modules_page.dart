@@ -475,7 +475,7 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _batchImport() async {
-    final result = await FilePicker.platform.pickFiles(
+    final result = await FilePicker.pickFiles(
       allowMultiple: true,
       withData: false,
     );
