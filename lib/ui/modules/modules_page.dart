@@ -475,15 +475,15 @@ class _ModulesPageState extends State<ModulesPage>
   }
 
   Future<void> _batchImport() async {
-    final result = await FilePicker.pickFiles(
-      allowMultiple: true,
-      withData: false,
+    final pickedFiles = await FilePicker.pickFiles(
+      dialogTitle: tr('选择要导入的模块包，可以多选'),
+      type: FileType.any,
     );
-    if (result == null || result.files.isEmpty) return;
+    if (pickedFiles.isEmpty) return;
     await _run(() async {
       var done = 0;
       final failures = <String>[];
-      for (final file in result.files) {
+      for (final file in pickedFiles) {
         final path = file.path;
         if (path == null) continue;
         try {
