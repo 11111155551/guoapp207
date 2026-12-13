@@ -18,6 +18,7 @@ import 'ranking_models.dart';
 import 'cover_decoder.dart';
 import 'catalog_updates.dart';
 import 'download_collections.dart';
+import 'proxy_agent.dart';
 import 'resource_settings.dart';
 import 'diary_service.dart';
 import 'app_update.dart';
@@ -211,6 +212,19 @@ abstract class AppRepository {
   Future<ResourceSettings> saveResourceSettings(
     ResourceSettings settings,
   ) async => throw AppFailure(tr('当前环境不支持资源设置'));
+
+  Future<ProxyAgentState> proxyAgentStatus() async =>
+      const ProxyAgentState.empty();
+  Future<ProxyAgentState> proxyAgentImport(String url) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentSelect(String id) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentEnable(bool enabled) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentSpeedTest(List<String> ids) async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
+  Future<ProxyAgentState> proxyAgentClear() async =>
+      throw AppFailure(tr('当前环境不支持 App 内代理'));
   final catalogUpdates = CatalogUpdates();
   final _downloadListeners = <VoidCallback>[];
   void addDownloadListener(VoidCallback listener) =>
@@ -431,6 +445,36 @@ class NativeRepository extends AppRepository {
       }),
     );
   }
+
+  Future<ProxyAgentState> _proxyAgent(Map<String, dynamic> input) async {
+    _adminPermission();
+    return ProxyAgentState.fromJson(
+      await _call({'action': 'proxyAgent', ...input}),
+    );
+  }
+
+  @override
+  Future<ProxyAgentState> proxyAgentStatus() => _proxyAgent({'command': 'status'});
+
+  @override
+  Future<ProxyAgentState> proxyAgentImport(String url) =>
+      _proxyAgent({'command': 'import', 'url': url});
+
+  @override
+  Future<ProxyAgentState> proxyAgentSelect(String id) =>
+      _proxyAgent({'command': 'select', 'source': id});
+
+  @override
+  Future<ProxyAgentState> proxyAgentEnable(bool enabled) =>
+      _proxyAgent({'command': enabled ? 'enable' : 'disable'});
+
+  @override
+  Future<ProxyAgentState> proxyAgentSpeedTest(List<String> ids) =>
+      _proxyAgent({'command': 'speedtest', 'jobIds': ids});
+
+  @override
+  Future<ProxyAgentState> proxyAgentClear() =>
+      _proxyAgent({'command': 'clear'});
 
   Future<Map<String, dynamic>> _read(
     String scope,
