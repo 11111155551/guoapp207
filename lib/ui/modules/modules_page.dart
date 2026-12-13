@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -16,6 +18,7 @@ import '../../source_modules.dart';
 import '../app_scope.dart';
 import '../settings/settings_rows.dart';
 import 'lan_transfer_dialog.dart';
+import 'module_export.dart';
 import 'module_install.dart';
 import '../settings/source_account_view.dart';
 import '../widgets/bar_button.dart';
@@ -87,6 +90,10 @@ class _ModulesPageState extends State<ModulesPage>
   var _detailFocused = false;
 
   LocalStore get _store => widget.store;
+
+  /// 批量模式与勾选结果：勾上后可以一起卸载、一起导出 zip。
+  var _batch = false;
+  final Set<String> _picked = {};
 
   AppRepository get _repository => AppScope.of(context).repository;
 
@@ -367,6 +374,285 @@ class _ModulesPageState extends State<ModulesPage>
         ),
       );
 
+
+  /// 批量模式下点卡片勾选；平时长按弹快捷菜单（置顶 / 批量选择）。
+  Widget _pickable(SourceModule module, Widget child) {
+    if (!_batch) {
+      return GestureDetector(
+        onLongPress: _store.profile.admin && !_store.locked && !_busy
+            ? () => _cardMenu(module)
+            : null,
+        child: child,
+      );
+    }
+    final picked = _picked.contains(module.id);
+    return Stack(
+      children: [
+        child,
+        Positioned.fill(
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              onTap: () => setState(() {
+                if (picked) {
+                  _picked.remove(module.id);
+                } else {
+                  _picked.add(module.id);
+                }
+              }),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 10,
+          right: 12,
+          child: IgnorePointer(
+            child: Icon(
+              picked
+                  ? Icons.check_circle_rounded
+                  : Icons.radio_button_unchecked_rounded,
+              size: 22,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _batchBar(List<SourceModule> modules) {
+    if (!_store.profile.admin || _store.locked) return const SizedBox.shrink();
+    final picked = [
+      for (final module in modules)
+        if (_picked.contains(module.id)) module,
+    ];
+    if (!_batch) {
+      return Row(
+        children: [
+          Expanded(
+            child: TextButton.icon(
+              onPressed: modules.isEmpty ? null : () => setState(() => _batch = true),
+              icon: const Icon(Icons.checklist_rounded, size: 18),
+              label: Text(tr('批量选择')),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: _busy ? null : _batchImport,
+            icon: const Icon(Icons.library_add_outlined, size: 18),
+            label: Text(tr('批量导入')),
+          ),
+        ],
+      );
+    }
+    return SettingsCard(
+      children: [
+        SettingsTile(
+          icon: Icons.checklist_rounded,
+          title: tr('已选 {0} 个模块', ['${picked.length}']),
+          subtitle: tr('勾上要处理的模块，可以一起卸载或一起导出 zip'),
+        ),
+        SettingsTile(
+          icon: Icons.ios_share_rounded,
+          title: tr('导出所选到「文件」'),
+          enabled: picked.isNotEmpty && !_busy,
+          onTap: picked.isEmpty ? null : () => _exportPicked(picked),
+        ),
+        SettingsTile(
+          icon: Icons.delete_outline_rounded,
+          title: tr('卸载所选'),
+          enabled: picked.isNotEmpty && !_busy,
+          onTap: picked.isEmpty ? null : () => _batchUninstall(picked),
+        ),
+        SettingsTile(
+          icon: Icons.close_rounded,
+          title: tr('退出批量选择'),
+          onTap: () => setState(() {
+            _batch = false;
+            _picked.clear();
+          }),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _batchImport() async {
+    final result = await FilePicker.platform.pickFiles(
+      allowMultiple: true,
+      withData: false,
+    );
+    if (result == null || result.files.isEmpty) return;
+    await _run(() async {
+      var done = 0;
+      final failures = <String>[];
+      for (final file in result.files) {
+        final path = file.path;
+        if (path == null) continue;
+        try {
+          final prepared = await _repository.prepareModule(file: path);
+          await applyModuleInstall(_repository, _store, prepared);
+          done++;
+        } catch (failure) {
+          failures.add('${file.name}：$failure');
+        }
+      }
+      await _refresh();
+      _show(
+        failures.isEmpty
+            ? tr('已导入 {0} 个模块', ['$done'])
+            : tr('已导入 {0} 个，{1} 个失败：{2}', [
+                '$done',
+                '${failures.length}',
+                failures.join(tr('；')),
+              ]),
+      );
+    });
+  }
+
+  Future<void> _exportPicked(List<SourceModule> picked) => _run(() async {
+    final repository = _repository;
+    final packages = <String, Uint8List>{};
+    final failures = <String>[];
+    for (final module in picked) {
+      try {
+        final code = await repository.moduleCode(module.id);
+        packages[
+                '${module.id}-${module.version.isEmpty ? 'unknown' : module.version}.zip'] =
+            buildStoreZip({
+          'manifest.json': Uint8List.fromList(utf8.encode(code.manifest)),
+          'main.js': Uint8List.fromList(utf8.encode(code.code)),
+        });
+      } catch (failure) {
+        failures.add('${module.name}：$failure');
+      }
+    }
+    if (packages.isEmpty) throw AppFailure(failures.join(tr('；')));
+    final stamp = DateTime.now();
+    String two(int value) => value.toString().padLeft(2, '0');
+    final name =
+        'candy-modules-${stamp.year}${two(stamp.month)}${two(stamp.day)}-${packages.length}.zip';
+    final bytes = buildModuleBundle(packages, source: 'installed');
+    final path = await saveModuleArchive(bytes, name);
+    String? saved;
+    try {
+      final target = await FilePicker.saveFile(
+        fileName: name,
+        bytes: bytes,
+        mimeType: 'application/zip',
+        dialogTitle: tr('选择保存位置，可以新建或挑一个文件夹'),
+      );
+      saved = target?.toString();
+    } catch (_) {}
+    if (!mounted) return;
+    _show(
+      saved == null
+          ? tr('已导出 {0} 个模块到 {1}', ['${packages.length}', path])
+          : tr('已导出 {0} 个模块到「文件」', ['${packages.length}']),
+    );
+    if (failures.isNotEmpty && mounted) _show(failures.join(tr('；')));
+  });
+
+  Future<void> _batchUninstall(List<SourceModule> picked) async {
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(tr('卸载这 {0} 个模块？', ['${picked.length}'])),
+        content: Text(tr('追剧、观看记录和已下载视频会保留，重新安装后还在。')),
+        actions: [
+          FocusRing(
+            radius: 20,
+            child: TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.pop(context, false),
+              child: Text(tr('取消')),
+            ),
+          ),
+          FocusRing(
+            radius: 20,
+            child: FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: Text(tr('卸载')),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (accepted != true) return;
+    await _run(() async {
+      var done = 0;
+      final failures = <String>[];
+      for (final module in picked) {
+        try {
+          await _repository.uninstallModule(module.id);
+          done++;
+        } catch (failure) {
+          failures.add('${module.name}：$failure');
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _batch = false;
+          _picked.clear();
+        });
+      }
+      await _refresh();
+      _show(
+        failures.isEmpty
+            ? tr('已卸载 {0} 个模块', ['$done'])
+            : tr('卸载了 {0} 个，{1} 个失败：{2}', [
+                '$done',
+                '${failures.length}',
+                failures.join(tr('；')),
+              ]),
+      );
+    });
+  }
+
+  Future<void> _cardMenu(SourceModule module) async {
+    final order = _store.sourceOrder;
+    final pinned = order.isNotEmpty && order.first == module.id;
+    await showModalBottomSheet<void>(
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Icon(
+                pinned ? Icons.push_pin_outlined : Icons.push_pin_rounded,
+              ),
+              title: Text(pinned ? tr('取消置顶') : tr('置顶这个模块')),
+              onTap: () {
+                Navigator.pop(sheet);
+                _pin(module, !pinned);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.checklist_rounded),
+              title: Text(tr('批量选择')),
+              onTap: () {
+                Navigator.pop(sheet);
+                setState(() {
+                  _batch = true;
+                  _picked.add(module.id);
+                });
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pin(SourceModule module, bool pin) async {
+    final ids = [
+      for (final item in _modules ?? const <SourceModule>[]) item.id,
+    ];
+    ids.remove(module.id);
+    if (pin) ids.insert(0, module.id);
+    setState(() => _moving = ids);
+    await saveSetting(context, () => _store.setSourceOrder(ids));
+    if (mounted) setState(() => _moving = null);
+  }
+
   Widget _list(List<Widget> children) => ListView.separated(
     padding: AppScope.of(context).television
         ? const EdgeInsets.fromLTRB(24, 8, televisionInset, 27)
@@ -432,7 +718,9 @@ class _ModulesPageState extends State<ModulesPage>
         latest[entry.id] = entry;
       }
     }
-    Widget card(SourceModule module) => _InstalledCard(
+    Widget card(SourceModule module) => _pickable(
+      module,
+      _InstalledCard(
       key: ValueKey(module.id),
       module: module,
       update: _updateFor(module, latest[module.id]),
@@ -445,9 +733,14 @@ class _ModulesPageState extends State<ModulesPage>
           : () => _details(module),
       onUpdate: enabled ? () => _installIndexed(latest[module.id]!) : null,
       onUninstall: enabled ? () => _uninstall(module) : null,
+      ),
     );
-    final header = [if (_error case final error?) _Note(error)];
-    if (modules != null &&
+    final header = [
+      _batchBar(modules ?? const []),
+      if (_error case final error?) _Note(error),
+    ];
+    if (!_batch &&
+        modules != null &&
         modules.length > 1 &&
         _store.profile.admin &&
         !_store.locked &&
