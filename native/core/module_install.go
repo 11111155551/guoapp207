@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -361,4 +362,37 @@ func readPackageFile(file *zip.File, limit int) ([]byte, error) {
 		return nil, fmt.Errorf("%s 超过 %d KB", path.Base(file.Name), limit>>10)
 	}
 	return data, nil
+}
+
+// exportModule 把已装模块的 manifest.json 与 main.js 原样读出来，
+// 供客户端打包成 zip 备份或导到「文件」App。
+func (engine *nativeEngine) exportModule(source string) (map[string]any, error) {
+	if source == "" || !filepath.IsLocal(source) || filepath.Base(source) != source || strings.HasPrefix(source, ".") {
+		return nil, errors.New("模块标识无效")
+	}
+	directory := filepath.Join(engine.downloader.moduleRoot(), source)
+	raw, err := os.ReadFile(filepath.Join(directory, moduleManifest))
+	code, codeErr := os.ReadFile(filepath.Join(directory, moduleEntry))
+	if err != nil || codeErr != nil {
+		bundled, failures := readBundledModules()
+		item, ok := bundled[source]
+		if !ok {
+			if len(failures) > 0 {
+				return nil, failures[0]
+			}
+			return nil, errors.New("模块不存在")
+		}
+		raw, code = item.raw, item.code
+	}
+	var manifest ModuleManifest
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return nil, fmt.Errorf("%s 无法解析：%w", moduleManifest, err)
+	}
+	return map[string]any{
+		"id":       manifest.ID,
+		"name":     manifest.Name,
+		"version":  manifest.Version,
+		"manifest": string(raw),
+		"code":     string(code),
+	}, nil
 }

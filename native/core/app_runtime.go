@@ -185,15 +185,15 @@ type nativeEngine struct {
 	catalogFlushTimer     *time.Timer
 	searchCacheMu         sync.RWMutex
 	searchCache           map[string]nativeSearchEntry
-	covers              *nativeCoverCache
-	stream              *nativeStreamServer
-	cast                nativeCast
-	playbacks           map[string]nativePlaybackChoice
-	playbackMu          sync.Mutex
-	playbackSequence    int64
-	playbackCancel      context.CancelFunc
-	sourceCatalogMu     sync.Mutex
-	sourceCatalogs      map[string]chan struct{}
+	covers                *nativeCoverCache
+	stream                *nativeStreamServer
+	cast                  nativeCast
+	playbacks             map[string]nativePlaybackChoice
+	playbackMu            sync.Mutex
+	playbackSequence      int64
+	playbackCancel        context.CancelFunc
+	sourceCatalogMu       sync.Mutex
+	sourceCatalogs        map[string]chan struct{}
 }
 
 var nativeState struct {
@@ -468,6 +468,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.installModule(input.Token)
 	case "uninstallModule":
 		return engine.uninstallModule(input.Source)
+	case "exportModule":
+		return engine.exportModule(input.Source)
 	case "updateBundledModules":
 		return engine.updateBundledModules(ctx)
 	case "sourceDevices":
