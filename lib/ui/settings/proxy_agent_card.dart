@@ -93,6 +93,74 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
     );
   }
 
+  Map<String, String> get _modeOptions => {
+    'rule': tr('配置 · 按规则分流'),
+    'global': tr('代理 · 全部走节点'),
+    'direct': tr('直连 · 全部不走'),
+  };
+
+  Future<void> _setMode(String? mode) async {
+    if (mode == null || mode == _state.mode) return;
+    await _run((repository) => repository.proxyAgentMode(mode));
+  }
+
+  Future<void> _editRules({required bool direct}) async {
+    final values = await showDialog<List<String>>(
+      context: context,
+      builder: (context) => _RulesDialog(
+        title: direct ? tr('直连规则') : tr('强制代理规则'),
+        hint: direct ? 'example.cn' : 'example.com',
+        helper: direct
+            ? tr('每行一个域名后缀，命中的直接连，不走节点')
+            : tr('每行一个域名后缀，命中的强制走节点，优先于直连规则'),
+        initial: direct ? _state.directRules : _state.proxyRules,
+      ),
+    );
+    if (values == null || !mounted) return;
+    await _run(
+      (repository) => repository.proxyAgentRules(
+        direct: direct ? values : _state.directRules,
+        proxy: direct ? _state.proxyRules : values,
+      ),
+    );
+  }
+
+  Future<void> _openScenes() async {
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (context) => _SceneDialog(
+        title: tr('场景'),
+        scenes: _state.scenes,
+        modeLabel: (mode) => _modeOptions[mode] ?? mode,
+        canSave: _state.nodes.isNotEmpty,
+      ),
+    );
+    if (choice == null || !mounted) return;
+    if (choice == 'save') {
+      final name = await showDialog<String>(
+        context: context,
+        builder: (context) => _NameDialog(
+          title: tr('保存为场景'),
+          hint: tr('例如：家里 WiFi、出门 4G'),
+        ),
+      );
+      if (name == null || name.isEmpty || !mounted) return;
+      await _run((repository) => repository.proxyAgentSaveScene(name));
+      return;
+    }
+    if (choice.startsWith('apply:')) {
+      await _run(
+        (repository) => repository.proxyAgentApplyScene(choice.substring(6)),
+      );
+      return;
+    }
+    if (choice.startsWith('delete:')) {
+      await _run(
+        (repository) => repository.proxyAgentDeleteScene(choice.substring(7)),
+      );
+    }
+  }
+
   Future<void> _speedTest() async {
     await _run(
       (repository) => repository.proxyAgentSpeedTest(const []),
@@ -135,6 +203,52 @@ class _ProxyAgentCardState extends State<ProxyAgentCard> {
           value: _state.subscriptionUrl.isEmpty ? tr('未设置') : tr('已导入'),
           enabled: widget.editable && !_busy,
           onTap: widget.editable && !_busy ? _editSubscription : null,
+        ),
+        ValueTile<String>(
+          title: tr('连接模式'),
+          subtitle: switch (_state.mode) {
+            'global' => tr('所有请求都从节点出去'),
+            'direct' => tr('所有请求都直连，相当于停用代理'),
+            _ => tr('局域网和常见国内站点直连，其余走节点'),
+          },
+          options: _modeOptions,
+          value: _state.mode,
+          onChanged: widget.editable && !_busy && _state.nodes.isNotEmpty
+              ? _setMode
+              : null,
+        ),
+        if (_state.mode == 'rule')
+          SettingsTile(
+            title: tr('直连规则'),
+            subtitle: _state.directRules.isEmpty
+                ? tr('补充要走直连的域名后缀')
+                : _state.directRules.join('、'),
+            value: '${_state.directRules.length}',
+            enabled: widget.editable && !_busy,
+            onTap: widget.editable && !_busy
+                ? () => _editRules(direct: true)
+                : null,
+          ),
+        if (_state.mode == 'rule')
+          SettingsTile(
+            title: tr('强制代理规则'),
+            subtitle: _state.proxyRules.isEmpty
+                ? tr('补充必须走节点的域名后缀')
+                : _state.proxyRules.join('、'),
+            value: '${_state.proxyRules.length}',
+            enabled: widget.editable && !_busy,
+            onTap: widget.editable && !_busy
+                ? () => _editRules(direct: false)
+                : null,
+          ),
+        SettingsTile(
+          title: tr('场景'),
+          subtitle: _state.scenes.isEmpty
+              ? tr('把常用的节点和模式存成一套，一键切换')
+              : _state.scenes.map((scene) => scene.name).join('、'),
+          value: '${_state.scenes.length}',
+          enabled: widget.editable && !_busy,
+          onTap: widget.editable && !_busy ? _openScenes : null,
         ),
         if (nodes.isNotEmpty)
           SettingsTile(
@@ -301,6 +415,184 @@ class _SubscriptionDialogState extends State<_SubscriptionDialog> {
       FocusRing(
         radius: 20,
         child: FilledButton(onPressed: _submit, child: Text(tr('导入'))),
+      ),
+    ],
+  );
+}
+class _RulesDialog extends StatefulWidget {
+  const _RulesDialog({
+    required this.title,
+    required this.hint,
+    required this.helper,
+    required this.initial,
+  });
+
+  final String title;
+  final String hint;
+  final String helper;
+  final List<String> initial;
+
+  @override
+  State<_RulesDialog> createState() => _RulesDialogState();
+}
+
+class _RulesDialogState extends State<_RulesDialog> {
+  late final _controller = TextEditingController(
+    text: widget.initial.join('\n'),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final values = [
+      for (final line in _controller.text.split('\n'))
+        if (line.trim().isNotEmpty) line.trim(),
+    ];
+    Navigator.pop(context, values);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SizedBox(
+      width: 460,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 10,
+        children: [
+          Text(
+            widget.helper,
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+          TextField(
+            controller: _controller,
+            minLines: 6,
+            maxLines: 12,
+            keyboardType: TextInputType.multiline,
+            decoration: InputDecoration(
+              border: const OutlineInputBorder(),
+              hintText: widget.hint,
+              alignLabelWithHint: true,
+            ),
+          ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(tr('取消')),
+      ),
+      FilledButton(onPressed: _submit, child: Text(tr('保存'))),
+    ],
+  );
+}
+
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.title, required this.hint});
+
+  final String title;
+  final String hint;
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _controller.text.trim();
+    if (name.isNotEmpty) Navigator.pop(context, name);
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: SizedBox(
+      width: 360,
+      child: TextField(
+        controller: _controller,
+        autofocus: true,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(hintText: widget.hint),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(tr('取消')),
+      ),
+      FilledButton(onPressed: _submit, child: Text(tr('保存'))),
+    ],
+  );
+}
+
+class _SceneDialog extends StatelessWidget {
+  const _SceneDialog({
+    required this.title,
+    required this.scenes,
+    required this.modeLabel,
+    required this.canSave,
+  });
+
+  final String title;
+  final List<ProxyScene> scenes;
+  final String Function(String mode) modeLabel;
+  final bool canSave;
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(title),
+    content: SizedBox(
+      width: 420,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: 6,
+        children: [
+          if (scenes.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 12),
+              child: Text(
+                tr('还没有场景。调好节点和模式后存一套，下次一点就回来。'),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ),
+          for (final scene in scenes)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(scene.name),
+              subtitle: Text(modeLabel(scene.mode)),
+              onTap: () => Navigator.pop(context, 'apply:${scene.name}'),
+              trailing: IconButton(
+                tooltip: tr('删除'),
+                icon: const Icon(Icons.delete_outline_rounded),
+                onPressed: () => Navigator.pop(context, 'delete:${scene.name}'),
+              ),
+            ),
+        ],
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(tr('关闭')),
+      ),
+      FilledButton(
+        onPressed: canSave ? () => Navigator.pop(context, 'save') : null,
+        child: Text(tr('保存当前为场景')),
       ),
     ],
   );
