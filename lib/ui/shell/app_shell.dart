@@ -13,6 +13,7 @@ import '../../follow_updater.dart';
 import '../../local_store.dart';
 import '../../models.dart';
 import '../app_scope.dart';
+import '../../live_page.dart';
 import '../explore/explore_page.dart';
 import '../explore/source_actions.dart';
 import '../follow/follow_page.dart';
@@ -30,6 +31,7 @@ import '../widgets/source_bar.dart';
 enum AppTab {
   explore('发现', Icons.explore_outlined, Icons.explore),
   follow('追剧', Icons.bookmark_border_rounded, Icons.bookmark_rounded),
+  live('直播', Icons.live_tv_outlined, Icons.live_tv_rounded),
   history('历史', Icons.history_rounded, Icons.history_rounded),
   mine('我的', Icons.person_outline_rounded, Icons.person_rounded);
 
@@ -227,7 +229,7 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
         AppTab.explore => widget.store.canBrowse,
         AppTab.history =>
           widget.store.historyTab && !AppScope.of(context).television,
-        AppTab.follow || AppTab.mine => true,
+        AppTab.follow || AppTab.live || AppTab.mine => true,
       })
         tab,
   ];
@@ -345,6 +347,17 @@ class AppShellState extends State<AppShell> with WidgetsBindingObserver {
       updater: _followUpdater,
       entryFocus: _followEntry,
       onExitUp: _tabFocus[AppTab.follow.index].requestFocus,
+    ),
+    AppTab.live => LivePage(
+      onOpenSite: (siteId) async {
+        try {
+          await widget.store.setSource(siteId);
+        } catch (_) {
+          return;
+        }
+        if (!mounted) return;
+        setState(() => _tab = AppTab.explore);
+      },
     ),
     AppTab.history => HistoryPage(store: widget.store, root: true),
     AppTab.mine => MinePage(
