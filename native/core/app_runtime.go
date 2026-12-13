@@ -106,6 +106,9 @@ type nativeInput struct {
 	URL             string                  `json:"url"`
 	Token           string                  `json:"token"`
 	Incognito       string                  `json:"incognito"`
+	ProxyDirect     []string                `json:"proxyDirect"`
+	ProxyProxy      []string                `json:"proxyProxy"`
+	ProxyScene      string                  `json:"proxyScene"`
 	Clear           bool                    `json:"clear"`
 }
 
