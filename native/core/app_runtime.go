@@ -155,6 +155,8 @@ type nativeSearchEntry struct {
 type nativeEngine struct {
 	settingsMu            sync.Mutex
 	settings              nativeResourceSettings
+	proxyAgentOnce        sync.Once
+	proxyAgentManager     *proxyAgent
 	readMu                sync.Mutex
 	reads                 map[string]nativeReadRequest
 	readCount             int
@@ -313,6 +315,7 @@ func newNativeEngine(directory, cache, downloads string) (*nativeEngine, error) 
 	}
 	d.loadModules()
 	engine.loadResourceSettings()
+	go engine.resumeProxyAgent()
 	engine.covers = newNativeCoverCache(cache, d)
 	var initGroup sync.WaitGroup
 	initGroup.Add(3)
@@ -444,6 +447,8 @@ func nativeDispatch(input nativeInput) (any, error) {
 		return engine.resourceSettings(), nil
 	case "saveResourceSettings":
 		return engine.saveResourceSettings(input.Settings)
+	case "proxyAgent":
+		return engine.proxyAgentAction(input)
 	case "controlDownloadBatch":
 		return engine.downloads.controlBatch(ctx, input.JobIDs, input.Command)
 	case "preload":
