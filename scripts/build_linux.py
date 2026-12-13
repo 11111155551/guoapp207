@@ -36,7 +36,7 @@ env['PKG_CONFIG_PATH'] = (
 env['GUOAPP_LINUX_MPV_DIR'] = str(mpv_prefix)
 subprocess.run([sys.executable, str(root / 'scripts' / 'build_native.py'), '--platform', 'linux'],
                cwd=root, env=env, check=True)
-subprocess.run([flutter, 'pub', 'get', '--enforce-lockfile'], cwd=root, env=env, check=True)
+subprocess.run([flutter, 'pub', 'get'], cwd=root, env=env, check=True)
 subprocess.run([flutter, 'build', 'linux', '--release', '--no-pub', *app.flutter_arguments],
                cwd=root, env=env, check=True)
 subprocess.run([sys.executable, str(root / 'scripts' / 'package_release.py'), '--platform', 'linux'],

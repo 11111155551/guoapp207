@@ -115,7 +115,7 @@ def main():
     flutter = shutil.which('flutter')
     if not flutter or not shutil.which('pod'):
         raise SystemExit('请安装 Flutter 和 CocoaPods。')
-    run([flutter, 'pub', 'get', '--enforce-lockfile'])
+    run([flutter, 'pub', 'get'])
     run([sys.executable, str(root / 'native/darwin_mpv/build.py'), '--platform', 'ios'])
     if options.simulator:
         run([sys.executable, str(root / 'native/darwin_mpv/build.py'),
