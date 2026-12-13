@@ -40,7 +40,7 @@ jobs:
           xcrun --sdk iphoneos --show-sdk-path
           brew install cmake pkgconf
           python -m pip install -r native/darwin_mpv/requirements.txt
-          flutter pub get --enforce-lockfile
+          flutter pub get
       - name: Build and package Apple libmpv
         id: build
         env:
